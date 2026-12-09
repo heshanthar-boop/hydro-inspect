@@ -1,5 +1,5 @@
-const CACHE_NAME = 'hydroinspect-v34';
-const APP_VERSION = '2.11.0';
+const CACHE_NAME = 'hydroinspect-v35';
+const APP_VERSION = '2.12.0';
 
 // Use relative paths so it works on GitHub Pages subpath
 const LOCAL_ASSETS = [
@@ -21,6 +21,7 @@ const LOCAL_ASSETS = [
   './js/number-entry.js',
   './js/daily.js',
   './js/daily-charts.js',
+  './js/daily-energy-flow.js',
   './js/mobile-entry.js',
   './js/access.js',
   './icons/icon.svg',

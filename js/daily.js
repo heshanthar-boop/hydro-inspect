@@ -33,7 +33,7 @@ const Daily = {
     values.generation=values.gen1!==null && values.gen2!==null ? values.gen1+values.gen2 : null;
     return {previous,days,values,warnings};
   },
-  dispose() {this._stopWatch?.();this._stopWatch=null;this._syncController?.abort();},
+  dispose() {this._stopWatch?.();this._stopWatch=null;this._syncController?.abort();if(typeof DailyEnergyFlow!=='undefined')DailyEnergyFlow.dispose();},
   async render(container) {
     this.dispose();
     const settings=await Store.getSettings();
@@ -49,7 +49,8 @@ const Daily = {
       <div class="form-group"><label class="form-label">Notes</label><textarea class="form-textarea" id="daily-notes" placeholder="Meter change, outage, unusual reading…"></textarea></div>
       <div id="daily-preview"></div><button type="submit" class="btn btn-primary btn-block" id="daily-save">Finish daily entry</button><p class="form-hint">Changes save automatically on this device. Incomplete entries stay as drafts. Multiple readings per day are supported. Use New reading for the next meter visit. Times are plant local time (Sri Lanka). Visitor entries are traced to this browser.</p></form>
       <div class="chart-container" id="daily-history-section"><div class="flex-between record-history-heading"><h3>Daily records</h3><button type="button" class="btn btn-primary btn-sm" id="daily-new">New reading</button><button type="button" class="btn btn-outline btn-sm" id="daily-csv">Download CSV</button></div><div id="daily-history"></div></div><div id="daily-charts"></div>`;
-    container.querySelectorAll('[data-daily-jump]').forEach(btn=>btn.addEventListener('click',()=>container.querySelector('#'+btn.dataset.dailyJump)?.scrollIntoView({behavior:matchMedia('(prefers-reduced-motion: reduce)').matches?'auto':'smooth',block:'start'})));
+    const flowJump=document.createElement('button');flowJump.type='button';flowJump.dataset.dailyJump='daily-energy-flow';flowJump.textContent='Energy flow';container.querySelector('.daily-section-nav').appendChild(flowJump);
+    container.querySelectorAll('[data-daily-jump]').forEach(btn=>btn.addEventListener('click',()=>{const target=container.querySelector('#'+btn.dataset.dailyJump);const drawer=target?.closest('details');if(drawer)drawer.open=true;target?.scrollIntoView({behavior:matchMedia('(prefers-reduced-motion: reduce)').matches?'auto':'smooth',block:'start'});}));
     const form=container.querySelector('#daily-form');
     let activeId='daily_'+crypto.randomUUID();
     const collect=()=>{
@@ -98,6 +99,7 @@ const Daily = {
       const openTables=[...container.querySelectorAll('.record-details[open]')].map(el=>el.dataset.table);
       container.querySelector('#daily-history').innerHTML=this.history(records.filter(x=>x.plant===r.plant));
       container.querySelectorAll('.record-details').forEach(el=>el.open=openTables.includes(el.dataset.table));
+      DailyEnergyFlow.update(container.querySelector('#daily-energy-flow'),records.filter(x=>x.plant===r.plant));
       DailyCharts.update(container.querySelector('#daily-charts'),records,r.plant);
     };
     const load=()=>{
@@ -172,7 +174,8 @@ const Daily = {
     }).join('');
     const detail=(title,content,action='View table',count=null)=>`<details class="record-details ${title==='Entered readings'?'entered-records':''}" data-table="${title}"><summary><span class="record-section-title">${title}${count!==null?` <span class="record-count">${count}</span>`:''}</span><span class="record-section-action">${action}</span></summary><div>${content}</div></details>`;
     const entered=`<div class="daily-record-grid">${cards}</div>${records.length>12?`<p class="form-hint">Showing the latest 12 of ${records.length} records. All records are available in the tables below.</p>`:''}`;
-    return `<div class="record-table-library">${detail('Entered readings',entered,'View records',records.length)}${detail('Cumulative meter readings',cumulative)}${detail('Record-to-record energy',differences)}${detail('Daily energy averages',rates)}${detail('Entry audit trail',audit)}</div>`;
+    const flow=`<div id="daily-energy-flow"></div><details class="record-details energy-source-table" data-table="Period energy source table"><summary><span class="record-section-title">Energy between consecutive records</span><span class="record-section-action">View source table</span></summary><div>${differences}</div></details>`;
+    return `<div class="record-table-library">${detail('Entered readings',entered,'View records',records.length)}${detail('Cumulative meter readings',cumulative)}${detail('Record-to-record energy',flow,'View energy flow')}${detail('Daily energy averages',rates)}${detail('Entry audit trail',audit)}</div>`;
 
   },
   exportCSV(records) {
