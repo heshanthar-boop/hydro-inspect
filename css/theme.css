@@ -332,3 +332,15 @@ body { background:radial-gradient(ellipse at 15% 0%,#daf2f080,transparent 45%),r
  .energy-period-nav button{padding:11px 12px;font-size:13px;min-height:46px}
  .energy-auxiliary{display:grid;gap:12px}.energy-average-note{font-size:14px}
 }
+
+/* Selected-period field evidence. Keep each counter pair together on narrow screens. */
+.meter-proof { overflow-wrap:anywhere; font-variant-numeric:tabular-nums; }
+.meter-proof .proof-kicker { color:#087270; font-weight:700; }
+.meter-proof .proof-grid { display:grid; grid-template-columns:repeat(auto-fit,minmax(min(240px,100%),1fr));gap:10px; }
+.meter-proof article { min-width:0; border:1px solid #cddedf; border-radius:10px; padding:12px; background:#fff; color:#143b41; }
+.meter-proof h4 { margin:0 0 8px; }
+.meter-proof dl { display:grid; grid-template-columns:1fr 1fr; gap:5px; margin:0; font-size:14px; }
+.meter-proof dd { margin:0; text-align:right; font-weight:600; }
+.meter-proof dd:last-child,.meter-proof dt:last-of-type { color:#066663; font-weight:700; }
+.meter-proof .proof-grid article p { color:#8d4b10; }
+.meter-evidence button { width:100%; white-space:normal; }
