@@ -11,14 +11,35 @@ const Daily = {
   ],
   // Android captures the actual offline entry time; readingAt remains the server receipt time.
   // Owner corrections preserve capture time unless the owner changes date/time.
-  stamp(record) { const seconds=record.capturedAt?.seconds || record.readingAt?.seconds;if(seconds){return new Date(seconds*1000+19800000).toISOString().slice(0,19);} return record.date+'T'+(record.time || '00:00'); },
+  stamp(record) { const seconds=record.capturedAt?.seconds || record.readingAt?.seconds;if(seconds){return new Date(seconds*1000+19800000).toISOString().slice(0,19);} return record.date+'T'+(record.time || ''); },
+  // Compare HH:mm and HH:mm:00 as the same instant, without inventing midnight for legacy dates.
+  instant(record) {
+    const stamp=this.stamp(record);
+    if(!/^\d{4}-\d{2}-\d{2}T(?:[01]\d|2[0-3]):[0-5]\d(?::[0-5]\d)?$/.test(stamp))return null;
+    const full=stamp.length===16?stamp+':00':stamp;
+    const ms=Date.parse(full+'+05:30');
+    return Number.isFinite(ms)&&new Date(ms+19800000).toISOString().slice(0,19)===full?ms:null;
+  },
   sort(records) { return [...records].sort((a,b)=>this.stamp(b).localeCompare(this.stamp(a))); },
-  previous(record, records) { return this.sort(records).find(r=>(!record.id || r.id!==record.id) && r.plant===record.plant && !r.draft && this.stamp(r)<this.stamp(record)) || null; },
+  previous(record, records) {
+    const end=this.instant(record);
+    if(end===null||!record.plant?.trim())return null;
+    return this.sort(records).find(r=>{
+      if((record.id && r.id===record.id)||r.plant!==record.plant||r.draft||r._deleted)return false;
+      const start=this.instant(r);
+      return start!==null && start<end;
+    }) || null;
+  },
+  // Drafts can preview edits, but are not energy evidence in history or exports.
+  submittedPeriod(record,records) {
+    return record.draft||record._deleted?{previous:null,days:null,values:{},warnings:[]}:this.calculate(record,records);
+  },
   calculate(record, records) {
-    const previous=this.previous(record, [...records].sort((a,b)=>b.date.localeCompare(a.date)));
+    const previous=this.previous(record, records);
     const values={},warnings=[];
+    if(this.instant(record)===null)warnings.push('Reading time unavailable or invalid; no period assigned.');
     if(!previous) return {previous:null,days:null,values,warnings};
-    const days=(new Date(this.stamp(record)+'+05:30')-new Date(this.stamp(previous)+'+05:30'))/86400000;
+    const days=(this.instant(record)-this.instant(previous))/86400000;
     for(const ch of this.channels) {
       const c=Calc._num(record.readings[ch.key]),p=Calc._num(previous.readings[ch.key]);
       let value=c===null || p===null ? null : c-p;
@@ -74,7 +95,8 @@ const Daily = {
       if(invalid){ invalid.setAttribute('aria-invalid','true'); state.textContent='Check the highlighted reading — changes not saved'; return queue; }
       form.querySelectorAll('[aria-invalid]').forEach(el=>el.removeAttribute('aria-invalid'));
       if(!records.some(x=>x.id===r.id) && !r.notes && Object.values(r.readings).every(v=>v==='')) { state.textContent='Ready for entry'; return queue; }
-      if(records.some(x=>x.id!==r.id && x.plant===r.plant && this.stamp(x)===this.stamp(r))) {state.textContent='A reading already exists at this time. Open it or choose another time.';return queue;}
+      if(existing&&!existing.draft&&this.instant(r)===null){state.textContent='Enter the actual reading time to correct this record';return queue;}
+      if(this.instant(r)!==null&&records.some(x=>x.id!==r.id && x.plant===r.plant && this.instant(x)===this.instant(r))) {state.textContent='A reading already exists at this time. Open it or choose another time.';return queue;}
       r.draft=Access.isOwner() ? (!r.operator || !r.time || Object.values(r.readings).some(value=>value==='')) : true;
       records=this.sort([r,...records.filter(x=>x.id!==r.id)]);
       state.textContent='Saving…';
@@ -107,7 +129,7 @@ const Daily = {
       const r=collect(),existing=records.find(x=>x.id===activeId);
       form.querySelectorAll('[data-daily]').forEach(el=>el.value=existing?.readings[el.dataset.daily] ?? '');
       form.querySelectorAll('[data-daily]').forEach(el=>el.refreshNumberPreview?.());
-      form.querySelector('#daily-time').value=existing?.time || DateEntry.localTime();
+      form.querySelector('#daily-time').value=existing ? (existing.time || this.stamp(existing).slice(11)) : DateEntry.localTime();
       form.querySelector('#daily-notes').value=existing?.notes || '';
       const operator=form.querySelector('#daily-operator');
       if(Access.isOwner()){operator.disabled=!existing;form.querySelector('#operator-help').textContent=existing?'Choose the operator for this saved record. Your correction is traced to your account.':'New entries use your signed-in account automatically';}
@@ -132,7 +154,7 @@ const Daily = {
       const r=collect();
       if(records.some(x=>x.id===r.id&&!Access.canContinueDaily(x))) {App.toast('Submitted reading is locked. Choose New reading.','warning');return;}
       r.draft=false;
-      if(records.some(x=>x.id!==r.id && x.plant===r.plant && this.stamp(x)===this.stamp(r))) {App.toast('A record already exists at that time','error');return;} if(!r.plant || !r.operator) { App.toast('Enter plant and operator names','error');return; }
+      if(records.some(x=>x.id!==r.id && x.plant===r.plant && this.instant(x)===this.instant(r))) {App.toast('A record already exists at that time','error');return;} if(!r.plant || !r.operator) { App.toast('Enter plant and operator names','error');return; }
       if(r.date>DateEntry.localDate()) { App.toast('Reading date cannot be in the future','error');return; }
       const btn=form.querySelector('#daily-save');btn.disabled=true;
       try { clearTimeout(debounce); await queue; await Store.saveDailyReading(r);records=await Store.getDailyReadings();load();if(!Access.isOwner()){form.querySelectorAll('[data-daily],#daily-operator,#daily-notes').forEach(el=>el.disabled=true);state.textContent='Submitted. Owner can correct this record; use New reading for another entry.';}App.toast('Daily readings submitted','success'); }
@@ -156,6 +178,7 @@ const Daily = {
   },
   summary(record,records) {
     const d=this.calculate(record,records);
+    if(!d.previous&&d.warnings.length)return '<p class="text-danger">'+Forms.esc(d.warnings[0])+'</p>';
     if(!d.previous)return '<p class="form-hint mb-16">First entry sets the baseline. Save the next day to calculate daily energy.</p>';
     const metrics=[['CEB import',d.values.cebImport],['CEB export',d.values.cebExport],['Generator total',d.values.generation],['LT consumption',d.values.lt]];
     return `<div class="daily-summary"><h3>${d.days===1 ? '24-hour comparison' : `Since previous record (${Calc.formatNumber(d.days*24)} hours)`}</h3><p class="form-hint">${Forms.esc(this.stamp(d.previous).replace('T',' '))} → ${Forms.esc(this.stamp(record).replace('T',' '))}. ${d.days>1?'Includes missing days; this is a period total.':'Differences between daily readings; time intervals may vary.'}</p><div class="stat-grid">${metrics.map(([label,value])=>`<div class="stat-card"><div class="stat-value">${Calc.formatNumber(value)}</div><div class="stat-label">${label} kWh</div></div>`).join('')}</div><p class="form-hint">No.1: ${Calc.formatNumber(d.values.gen1)} kWh · No.2: ${Calc.formatNumber(d.values.gen2)} kWh · Transformer: ${Calc.formatNumber(d.values.transformer)} kWh</p>${d.warnings.map(w=>`<p class="text-danger">${Forms.esc(w)}</p>`).join('')}</div>`;
@@ -164,13 +187,13 @@ const Daily = {
     if(!records.length)return '<p class="form-hint">No readings saved for this plant.</p>';
     records=this.sort(records);
     const cumulative=`<h4>Cumulative readings</h4><div class="table-scroll"><table class="history-table"><thead><tr><th>Reading time</th>${this.channels.map(c=>`<th>${c.label} ${c.unit}</th>`).join('')}<th></th></tr></thead><tbody>${records.map(r=>`<tr><td>${Forms.esc(this.stamp(r).replace('T',' '))}</td>${this.channels.map(c=>`<td>${Calc.formatNumber(r.readings[c.key])}</td>`).join('')}<td>${Access.canEditDaily(r)?`<button type="button" class="btn btn-outline btn-sm" data-load-daily="${Forms.esc(r.id)}">Edit</button><button type="button" class="btn btn-danger btn-sm" data-delete-daily="${Forms.esc(r.id)}">Delete</button>`:''}</td></tr>`).join('')}</tbody></table></div>`;
-    const differences=`<h4>Energy between consecutive records</h4><div class="table-scroll"><table class="history-table"><thead><tr><th>From</th><th>To</th><th>Hours</th>${this.channels.map(c=>`<th>${c.label} Δ kWh</th>`).join('')}<th>Generator total kWh</th><th>Status</th></tr></thead><tbody>${records.map(r=>{const d=this.calculate(r,records);return `<tr><td>${d.previous?Forms.esc(this.stamp(d.previous).replace('T',' ')):'Baseline'}</td><td>${Forms.esc(this.stamp(r).replace('T',' '))}</td><td>${Calc.formatNumber(d.days===null?null:d.days*24)}</td>${this.channels.map(c=>`<td>${Calc.formatNumber(d.values[c.key])}</td>`).join('')}<td>${Calc.formatNumber(d.values.generation)}</td><td>${r.draft?'Draft':d.warnings.length?'Review':r._pendingSync?'Local':'Synced'}</td></tr>`;}).join('')}</tbody></table></div>`;
-    const rates=`<h4>Normalized daily energy (kWh / 24 hours)</h4><p class="form-hint">Rates are interval averages, not measured calendar-day totals.</p><div class="table-scroll"><table class="history-table"><thead><tr><th>Record</th>${this.channels.map(c=>`<th>${c.label}</th>`).join('')}</tr></thead><tbody>${records.map(r=>{const d=this.calculate(r,records);return `<tr><td>${Forms.esc(this.stamp(r))}</td>${this.channels.map(c=>`<td>${Calc.formatNumber(d.days>0 && d.values[c.key]!==null && d.values[c.key]!==undefined ? d.values[c.key]/d.days:null)}</td>`).join('')}</tr>`;}).join('')}</tbody></table></div>`;
+    const differences=`<h4>Energy between consecutive records</h4><div class="table-scroll"><table class="history-table"><thead><tr><th>From</th><th>To</th><th>Hours</th>${this.channels.map(c=>`<th>${c.label} Δ kWh</th>`).join('')}<th>Generator total kWh</th><th>Status</th></tr></thead><tbody>${records.map(r=>{const d=this.submittedPeriod(r,records);return `<tr><td>${d.previous?Forms.esc(this.stamp(d.previous).replace('T',' ')):r.draft?'Draft':d.warnings.length?'Time unavailable':'Baseline'}</td><td>${Forms.esc(this.stamp(r).replace('T',' '))}</td><td>${Calc.formatNumber(d.days===null?null:d.days*24)}</td>${this.channels.map(c=>`<td>${Calc.formatNumber(d.values[c.key])}</td>`).join('')}<td>${Calc.formatNumber(d.values.generation)}</td><td>${r.draft?'Draft':d.warnings.length?'Review':r._pendingSync?'Local':r._shared?'Shared':'Saved'}</td></tr>`;}).join('')}</tbody></table></div>`;
+    const rates=`<h4>Normalized daily energy (kWh / 24 hours)</h4><p class="form-hint">Rates are interval averages, not measured calendar-day totals.</p><div class="table-scroll"><table class="history-table"><thead><tr><th>Record</th>${this.channels.map(c=>`<th>${c.label}</th>`).join('')}</tr></thead><tbody>${records.map(r=>{const d=this.submittedPeriod(r,records);return `<tr><td>${Forms.esc(this.stamp(r))}</td>${this.channels.map(c=>`<td>${Calc.formatNumber(d.days>0 && d.values[c.key]!==null && d.values[c.key]!==undefined ? d.values[c.key]/d.days:null)}</td>`).join('')}</tr>`;}).join('')}</tbody></table></div>`;
     const audit=`<h4>Entry trace</h4><div class="table-scroll"><table class="history-table"><thead><tr><th>Reading time</th><th>Operator</th><th>Account / visitor</th><th>Browser device</th><th>Created (UTC)</th><th>Last edited (UTC)</th></tr></thead><tbody>${records.map(r=>`<tr><td>${Forms.esc(this.stamp(r))}</td><td>${Forms.esc(r.operator)}</td><td>${Forms.esc(r.audit?.created?.email || r.audit?.created?.uid || 'Legacy — untracked')}</td><td>${Forms.esc(r.audit?.created?.deviceLabel || '')} ${Forms.esc(r.audit?.created?.deviceId || '')}</td><td>${Forms.esc(r.audit?.created?.clientTime || '')}</td><td>${Forms.esc(r.audit?.lastEdited?.clientTime || '')}</td></tr>`).join('')}</tbody></table></div>`;
     const cards=records.slice(0,12).map(r=>{
-      const d=this.calculate(r,records),stamp=this.stamp(r);
+      const d=this.submittedPeriod(r,records),stamp=this.stamp(r);
       const status=r.draft?'Draft':d.warnings.length?'Check reading':r._pendingSync?'Saved locally':r._shared?'Cloud saved':'Saved';
-      return `<article class="daily-record-card"><header><div><span class="record-card-date">${Calc.formatDateFull(stamp.slice(0,10))}</span><h3>${Forms.esc(stamp.slice(11))}<small>Sri Lanka time</small></h3><p>${Forms.esc(r.operator || 'Operator not selected')}</p></div><span class="record-status ${r.draft?'is-draft':d.warnings.length?'is-review':'is-complete'}">${status}</span></header><div class="reading-value-grid">${this.channels.map(ch=>`<div><span>${ch.label}</span><strong>${Calc.formatNumber(r.readings[ch.key])} <small>${ch.unit}</small></strong></div>`).join('')}</div>${r.draft?'<p class="draft-notice">Unfinished entry — excluded from charts until submitted.</p>':d.previous?`<div class="record-period-strip"><span>${Forms.esc(this.stamp(d.previous).replace('T',' '))} → ${Forms.esc(stamp.replace('T',' '))}</span><p>Import <strong>${Calc.formatNumber(d.values.cebImport)} kWh</strong> · Export <strong>${Calc.formatNumber(d.values.cebExport)} kWh</strong> · Generator total <strong>${Calc.formatNumber(d.values.generation)} kWh</strong></p></div>`:'<p class="form-hint">Baseline reading — the next submitted record enables energy comparison.</p>'}${r.notes?`<p class="record-note">${Forms.esc(r.notes)}</p>`:''}${d.warnings.map(w=>`<p class="text-danger">${Forms.esc(w)}</p>`).join('')}${Access.isOwner()?`<footer><button type="button" class="btn btn-primary" data-load-daily="${Forms.esc(r.id)}">Edit record</button><button type="button" class="btn btn-danger" data-delete-daily="${Forms.esc(r.id)}">Delete</button></footer>`:''}</article>`;
+      return `<article class="daily-record-card"><header><div><span class="record-card-date">${Calc.formatDateFull(stamp.slice(0,10))}</span><h3>${Forms.esc(stamp.slice(11))}<small>Sri Lanka time</small></h3><p>${Forms.esc(r.operator || 'Operator not selected')}</p></div><span class="record-status ${r.draft?'is-draft':d.warnings.length?'is-review':'is-complete'}">${status}</span></header><div class="reading-value-grid">${this.channels.map(ch=>`<div><span>${ch.label}</span><strong>${Calc.formatNumber(r.readings[ch.key])} <small>${ch.unit}</small></strong></div>`).join('')}</div>${r.draft?'<p class="draft-notice">Unfinished entry — excluded from charts until submitted.</p>':d.previous?`<div class="record-period-strip"><span>${Forms.esc(this.stamp(d.previous).replace('T',' '))} → ${Forms.esc(stamp.replace('T',' '))}</span><p>Import <strong>${Calc.formatNumber(d.values.cebImport)} kWh</strong> · Export <strong>${Calc.formatNumber(d.values.cebExport)} kWh</strong> · Generator total <strong>${Calc.formatNumber(d.values.generation)} kWh</strong></p></div>`:d.warnings.length?'':'<p class="form-hint">Baseline reading — the next submitted record enables energy comparison.</p>'}${r.notes?`<p class="record-note">${Forms.esc(r.notes)}</p>`:''}${d.warnings.map(w=>`<p class="text-danger">${Forms.esc(w)}</p>`).join('')}${Access.isOwner()?`<footer><button type="button" class="btn btn-primary" data-load-daily="${Forms.esc(r.id)}">Edit record</button><button type="button" class="btn btn-danger" data-delete-daily="${Forms.esc(r.id)}">Delete</button></footer>`:''}</article>`;
     }).join('');
     const detail=(title,content,action='View table',count=null)=>`<details class="record-details ${title==='Entered readings'?'entered-records':''}" data-table="${title}"><summary><span class="record-section-title">${title}${count!==null?` <span class="record-count">${count}</span>`:''}</span><span class="record-section-action">${action}</span></summary><div>${content}</div></details>`;
     const entered=`<div class="daily-record-grid">${cards}</div>${records.length>12?`<p class="form-hint">Showing the latest 12 of ${records.length} records. All records are available in the tables below.</p>`:''}`;
@@ -181,7 +204,7 @@ const Daily = {
   exportCSV(records) {
     const escape=v=>`"${String(v??'').replace(/"/g,'""')}"`;
     const headers=['Plant','Date','Time','Operator','Entry status','Period days',...this.channels.map(c=>c.label+' cumulative '+c.unit),...this.channels.map(c=>c.label+' period kWh'),'Generator total kWh','LT consumption kWh','Review notes','Notes','Entry UID','Device ID','Device label','Created UTC','Edited UTC'];
-    const rows=records.map(r=>{const d=this.calculate(r,records);return [r.plant,this.stamp(r).slice(0,10),this.stamp(r).slice(11),r.operator,r.draft?'Draft':'Complete',d.days,...this.channels.map(c=>r.readings[c.key]),...this.channels.map(c=>d.values[c.key]),d.values.generation,d.values.lt,d.warnings.join('; '),r.notes,r.audit?.created?.uid,r.audit?.created?.deviceId,r.audit?.created?.deviceLabel,r.audit?.created?.clientTime,r.audit?.lastEdited?.clientTime];});
+    const rows=records.map(r=>{const d=this.submittedPeriod(r,records);return [r.plant,this.stamp(r).slice(0,10),this.stamp(r).slice(11),r.operator,r.draft?'Draft':'Complete',d.days,...this.channels.map(c=>r.readings[c.key]),...this.channels.map(c=>d.values[c.key]),d.values.generation,d.values.lt,d.warnings.join('; '),r.notes,r.audit?.created?.uid,r.audit?.created?.deviceId,r.audit?.created?.deviceLabel,r.audit?.created?.clientTime,r.audit?.lastEdited?.clientTime];});
     const safe=v=>typeof v==='string' && /^[=+@-]/.test(v) ? "'"+v : v;
     const url=URL.createObjectURL(new Blob(['\ufeff'+[headers,...rows].map(row=>row.map(v=>escape(safe(v))).join(',')).join('\r\n')],{type:'text/csv;charset=utf-8'}));
     const a=document.createElement('a');a.href=url;a.download='HydroInspect_daily_readings.csv';a.click();setTimeout(()=>URL.revokeObjectURL(url),1000);

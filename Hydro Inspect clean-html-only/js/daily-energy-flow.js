@@ -12,11 +12,62 @@ const DailyEnergyFlow = {
     return complete.map(r=>{
       const d=Daily.calculate(r,complete);if(!d.previous)return null;
       const hours=d.days*24,v=d.values;
-      return {id:r.id,start:Daily.stamp(d.previous),end:Daily.stamp(r),hours,values:v,
+      return {id:r.id,plant:r.plant,meters:this.evidence(d.previous,r,v),shared:!!r._shared&&!!d.previous._shared,start:Daily.stamp(d.previous),end:Daily.stamp(r),hours,values:v,
         first:this.stage(v.generation,v.transformer,hours),second:this.stage(v.transformer,v.cebImport,hours),
         total:this.stage(v.generation,v.cebImport,hours),warnings:d.warnings,
         local:!!r._pendingSync || !!d.previous._pendingSync};
     }).filter(Boolean);
+  },
+  // Copy only meter values, never operator details, IDs, audit records or notes.
+  evidence(previous,current,values) {
+    return Daily.channels.map(ch=>{
+      const start=Calc._num(previous.readings[ch.key]),end=Calc._num(current.readings[ch.key]);
+      const changes=ch.meter?Calc.crossedChanges(ch.meter,previous.date,current.date):[];
+      const delta=values[ch.key];
+      const note=start===null||end===null?'Missing reading':!this.finite(delta)?
+        (changes.length?'Review replacement':'Counter decreased'):
+        changes.length?'Adjusted for replacement':'';
+      const swaps=changes.map(change=>({
+        date:change.date,close:Calc._num(change.oldFinal),open:Calc.newStartOf(change),
+        assumed:Calc._num(change.newStart)===null
+      }));
+      return {label:ch.label,unit:ch.unit,start,end,delta,note,swaps};
+    });
+  },
+  evidenceBody(row) {
+    const esc=Forms.esc, number=n=>this.finite(n)?n.toLocaleString('en-GB',{maximumFractionDigits:10}):'—';
+    const adjusted=row.meters.some(m=>m.swaps.length);
+    const concerns=row.meters.some(m=>!this.finite(m.delta))||row.first.review||row.second.review||adjusted;
+    return `<div class="meter-proof"><p class="proof-kicker">HydroInspect · Operator readings</p>
+      <h3>${esc(row.plant)}</h3><p class="proof-period">${esc(this.time(row.start))} → ${esc(this.time(row.end))}<br>Sri Lanka time · ${this.format(row.hours)} hours</p>
+      <p><b>${concerns?'Review required':'Counter comparison'}</b> · ${row.local?'Local changes awaiting sync':row.shared?'Both readings shared':'Sync status unconfirmed'}</p>
+      <div class="proof-grid">${row.meters.map(m=>`<article><h4>${esc(m.label)}</h4>
+        <dl><dt>Opening (${m.unit})</dt><dd>${number(m.start)}</dd>
+        <dt>Closing (${m.unit})</dt><dd>${number(m.end)}</dd>
+        <dt>Change (kWh)</dt><dd>${number(m.delta)}</dd></dl>
+        ${m.note?`<p><strong>${esc(m.note)}</strong></p>`:''}
+        ${m.swaps.map(s=>`<p>${esc(s.date)} · old final ${number(s.close)} → new start ${number(s.open)} ${m.unit}${s.assumed?' (assumed zero)':''}</p>`).join('')}</article>`).join('')}</div>
+      <p><strong>Both generators: ${number(row.values.generation)} kWh</strong></p>
+      ${row.first.review||row.second.review?'<p><b>Check meter balance:</b> a downstream reading increased more than its upstream reference. Check the register direction, factors and timing.</p>':''}
+      <p>Closing − opening, adjusted for configured replacements. MWh × 1,000 = kWh. A dash means unavailable, not zero. Verify meter identity and scaling.</p>
+      <p>These are operator-entered counter differences for this whole period. They cannot establish the timing of generation, a plant outage, equipment losses or CEB settlement.</p></div>`;
+  },
+  report(row) {
+    return `<!doctype html><html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
+      <meta http-equiv="Content-Security-Policy" content="default-src 'none'; style-src 'unsafe-inline'; base-uri 'none'; form-action 'none'">
+      <title>HydroInspect · Meter evidence</title><style>
+      *{box-sizing:border-box}body{max-width:840px;margin:0 auto;padding:20px;font:15px/1.45 system-ui,sans-serif;color:#16373d;overflow-wrap:anywhere}
+      h3{font-size:1.65em;margin:0}h4,p{margin:.5em 0}.proof-kicker{color:#076c69;font-weight:700;border-bottom:3px solid;padding-bottom:10px}
+      .proof-grid{display:grid;grid-template-columns:repeat(auto-fit,minmax(min(270px,100%),1fr));gap:10px}
+      article{border:1px solid #b3c9c9;border-radius:8px;padding:8px 14px;break-inside:avoid}dl{display:grid;grid-template-columns:1fr 1fr;gap:5px;margin:8px 0}dd{font-variant-numeric:tabular-nums;text-align:right;margin:0;font-weight:600}
+      dt:last-of-type,dd:last-child{color:#006b64;font-weight:700} @page{size:A4;margin:14mm}@media print{body{font-size:10pt;padding:0}.proof-grid{grid-template-columns:1fr 1fr}}
+      </style></head><body>${this.evidenceBody(row)}</body></html>`;
+  },
+  download(row) {
+    const url=URL.createObjectURL(new Blob([this.report(row)],{type:'text/html;charset=utf-8'}));
+    const a=document.createElement('a');a.href=url;
+    a.download='HydroInspect-evidence-'+row.start.replace(/[^0-9T-]/g,'')+'-to-'+row.end.replace(/[^0-9T-]/g,'')+'.html';
+    a.click();setTimeout(()=>URL.revokeObjectURL(url),30000);
   },
   format(value) {return this.finite(value)?value.toLocaleString('en-GB',{maximumFractionDigits:2}):'—';},
   time(stamp) {return stamp.replace('T',' ');},
@@ -42,11 +93,16 @@ const DailyEnergyFlow = {
     const loss=(label,s,formula)=>`<article class="energy-gap-card ${s.review?'needs-review':''}"><h4>${label}</h4><span class="energy-gap-tag">${s.review?'Review · downstream is higher':s.gap===null?'Comparison unavailable':'Measured energy gap'}</span><strong>${this.format(s.gap)} <small>kWh</small></strong><div class="energy-gap-metrics"><div><span>Average per hour</span><b>${this.format(s.rate)} <small>kW</small></b></div><div><span>Of stage input</span><b>${this.format(s.percent)}<small>${s.percent===null?'':'%'}</small></b></div></div><p>${formula}</p></article>`;
     const bothPositive=r.first.gap!==null && r.second.gap!==null && r.first.gap>=0 && r.second.gap>=0 && r.total.gap>0;
     root.innerHTML=`<section class="energy-flow-view" aria-label="Record-to-record generation loss analysis">
-      <div class="energy-flow-heading"><div><span class="eyebrow">FOLLOW THE GENERATED ENERGY</span><h3>Generation → transformer → CEB</h3><p>Compare matching meter-reading periods and see where the measured gap occurs.</p></div><span class="energy-flow-state ${review?'needs-review':''}">${review?'Check meter balance':missing?'Incomplete comparison':r.local?'Local · awaiting sync':'Synced reading period'}</span></div>
+      <div class="energy-flow-heading"><div><span class="eyebrow">FOLLOW THE GENERATED ENERGY</span><h3>Generation → transformer → CEB</h3><p>Compare matching meter-reading periods and see where the measured gap occurs.</p></div><span class="energy-flow-state ${review?'needs-review':''}">${review?'Check meter balance':missing?'Incomplete comparison':r.local?'Local · awaiting sync':r.shared?'Shared reading period':'Sync unconfirmed'}</span></div>
       <label class="form-label" for="energy-flow-period">Reading period<select class="form-select" id="energy-flow-period">${this.rows.map(row=>`<option value="${esc(row.id)}" ${row.id===r.id?'selected':''}>${esc(this.time(row.start))} → ${esc(this.time(row.end))}</option>`).join('')}</select></label>
       <div class="energy-period-nav"><button type="button" class="btn btn-outline" data-flow-step="1" ${index>=this.rows.length-1?'disabled':''}>← Older period</button><button type="button" class="btn btn-outline" data-flow-step="-1" ${index===0?'disabled':''}>Newer period →</button></div>
       <div class="energy-reading-span"><div><span>START READING</span><strong>${esc(this.time(r.start))}</strong></div><div><span>END READING</span><strong>${esc(this.time(r.end))}</strong></div><div><span>ELAPSED TIME</span><strong>${this.format(r.hours)} hours</strong></div></div>
       <p class="energy-time-note">Sri Lanka time · All energy below is in kWh. Panel meter changes are converted from MWh once.</p>
+      <details class="energy-method meter-evidence"><summary>Meter evidence · opening and closing readings</summary>
+        ${this.evidenceBody(r)}
+        <button type="button" class="btn btn-outline" id="energy-evidence-download">Download evidence · HTML</button>
+        <p class="form-hint">Includes plant, times and meter data only. Open offline and print to PDF. Nothing is sent automatically.</p>
+      </details>
       <div class="energy-flow-chain">
         ${node('1 · Both generators',v.generation,'No.1 '+this.format(v.gen1)+' + No.2 '+this.format(v.gen2)+' kWh','generation')}
         ${node('2 · Transformer output',v.transformer,'Energy recorded by the transformer panel meter','transformer')}
@@ -63,6 +119,7 @@ const DailyEnergyFlow = {
       <details class="energy-method"><summary>How these figures are calculated</summary><p>The CEB delivery stage uses the <strong>CEB import Δ</strong> column from this table. CEB export and LT are shown separately and are not deducted from these gaps. Meter differences can include station consumption, measurement error and reading-time differences; they do not isolate transformer heating or cable losses. Percentages use each stage’s upstream energy. The overall percentage uses both generators’ total.</p></details>
       <div class="energy-loss-trend"><h4>Average gap per hour across reading periods</h4><p class="form-hint">Two bars show where the gap occurs; the line shows the overall average. Red, negative bars indicate a meter-balance mismatch. Select a period above to inspect it. Swipe the chart sideways on a phone.</p><div class="chart-scroll"><div class="energy-loss-chart-frame"><canvas id="energy-loss-rate-chart" role="img" aria-label="Generators to transformer and transformer to CEB average gap per hour, with total average, in kilowatts"></canvas></div></div><p id="energy-loss-chart-coverage" class="form-hint"></p></div>
     </section>`;
+    root.querySelector('#energy-evidence-download').addEventListener('click',()=>this.download(r));
     root.querySelector('#energy-flow-period').addEventListener('change',e=>{this.selectedId=e.target.value;this.pinned=true;this.render();});
     root.querySelectorAll('[data-flow-step]').forEach(b=>b.addEventListener('click',()=>{this.selectedId=this.rows[index+Number(b.dataset.flowStep)].id;this.pinned=true;this.render();}));
     const drawer=root.closest('details');

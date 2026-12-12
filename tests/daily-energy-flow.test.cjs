@@ -23,3 +23,30 @@ const pending=flow.intervals([{...baseline,_pendingSync:true},current])[0];asser
 context.calc.meterChanges=[{channel:'gen1Panel',date:baseline.date,oldFinal:'',newStart:'0'}];
 const replacement=flow.intervals([baseline,current])[0];assert.equal(replacement.first.gap,null);assert.equal(replacement.total.gap,null);assert.equal(replacement.second.gap,4224);
 console.log('Energy flow: supplied periods, MWh conversion, exact elapsed hours, signed mismatches, missing/replaced meters, drafts and provenance pass.');
+
+// Build shareable evidence from submitted records only, preserving native units.
+context.calc.meterChanges=[];
+const QA={...baseline,operator:'Private operator',notes:'Private field note',audit:{created:{uid:'private-identifier'}}};
+context.Forms={esc:s=>String(s).replaceAll('&','&amp;').replaceAll('<','&lt;').replaceAll('>','&gt;')};
+const example=flow.intervals([QA,{...current,plant:'Other',id:'elsewhere'},current])[0];
+const html=flow.report(example);
+assert.equal(example.meters.length,6);
+assert.equal(example.meters[2].start,0);assert.equal(example.meters[2].end,164.07);
+assert.equal(example.meters[2].unit,'MWh');assert.equal(example.meters[2].delta,164070);
+assert.ok(html.includes('347,180 kWh'));
+assert.doesNotMatch(html,/Private operator|Private field note|private-identifier|<script|<iframe/i);
+assert.match(html,/Sync status unconfirmed/);
+assert.match(flow.report(pending),/Local changes awaiting sync/);
+assert.equal(flow.intervals([QA,{...current,time:''}]).length,0);
+assert.equal(flow.intervals([{...QA,time:undefined},current]).length,0);
+assert.equal(flow.intervals([QA,{...current,time:'09:00',date:'2026-02-30'}]).length,0);
+assert.equal(flow.intervals([{...QA,time:'09:00'},{...current,time:'09:00:00',date:QA.date}]).length,0);
+assert.equal(flow.intervals([{...QA,plant:''},{...current,plant:''}]).length,0);
+assert.equal(flow.intervals([QA,{...current,id:'draft',draft:true,date:'2026-11-26'},current]).length,1);
+assert.match(flow.report(replacement),/Review replacement/);
+context.calc.meterChanges=[{channel:'gen1Panel',date:baseline.date,oldFinal:20,newStart:1}];
+const replaced=flow.intervals([QA,current])[0];
+assert.equal(replaced.meters[2].delta,183070);assert.match(flow.report(replaced),/old final 20 → new start 1 MWh/);
+const noValue=flow.intervals([QA,{...current,readings:{...current.readings,gen2:''}}])[0];
+assert.equal(noValue.meters[3].delta,null);assert.match(flow.report(noValue),/Missing reading/);
+console.log('Meter evidence: privacy, units, missing values, swaps, timestamp precision, legacy dates, drafts and plant boundaries pass.');
